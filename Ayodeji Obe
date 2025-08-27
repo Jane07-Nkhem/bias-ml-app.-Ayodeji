@@ -1,0 +1,172 @@
+import os
+import pandas as pd
+from flask import Flask, render_template, request, jsonify, send_file
+
+# Make sure templates folder exists
+if not os.path.exists("templates"):
+    os.makedirs("templates")
+
+# Always overwrite HTML (so old version is replaced)
+html_content = """<!DOCTYPE html>
+<html>
+<head>
+    <title>Bias in ML Models</title>
+    <style>
+        body { font-family: Arial, sans-serif; margin: 20px; background: #f8f9fa; }
+        h2 { text-align: center; color: #333; }
+        form { text-align: center; margin-bottom: 20px; }
+        input[type="text"] { padding: 8px; width: 70%; border: 1px solid #ccc; border-radius: 5px; }
+        button { padding: 8px 15px; margin: 3px; border: none; background: #007bff; color: white; border-radius: 5px; cursor: pointer; }
+        button:hover { background: #0056b3; }
+        table { width: 100%; border-collapse: collapse; margin-top: 20px; background: white; }
+        th, td { padding: 10px; border: 1px solid #ddd; text-align: left; }
+        th { background: #007bff; color: white; }
+        tr:nth-child(even) { background: #f2f2f2; }
+        ul.suggestions { list-style: none; margin: 0; padding: 0; border: 1px solid #ccc; background: white; width: 70%; position: absolute; z-index: 10; }
+        ul.suggestions li { padding: 8px; cursor: pointer; }
+        ul.suggestions li:hover { background: #f2f2f2; }
+    </style>
+</head>
+<body>
+    <h2>Bias Detection & Reduction in Machine Learning Models</h2>
+    <form id="biasForm">
+        <input type="text" id="biasInput" name="bias_type" placeholder="Enter bias type (e.g., gender, class imbalance)" autocomplete="off" required>
+        <button type="submit">Check</button>
+        <button type="button" onclick="showAll()">Show All Biases</button>
+        <button type="button" onclick="downloadCSV()">Export CSV</button>
+        <button type="button" onclick="downloadPDF()">Export PDF</button>
+    </form>
+    <ul id="suggestions" class="suggestions"></ul>
+    <div id="results"></div>
+
+    <script>
+        const biasTypes = {{ bias_types|tojson }};
+        const input = document.getElementById("biasInput");
+        const suggestionBox = document.getElementById("suggestions");
+
+        input.addEventListener("input", () => {
+            const query = input.value.toLowerCase();
+            suggestionBox.innerHTML = "";
+            if (query.length > 0) {
+                const matches = biasTypes.filter(b => b.toLowerCase().includes(query));
+                matches.forEach(m => {
+                    const li = document.createElement("li");
+                    li.textContent = m;
+                    li.onclick = () => {
+                        input.value = m;
+                        suggestionBox.innerHTML = "";
+                    };
+                    suggestionBox.appendChild(li);
+                });
+            }
+        });
+
+        document.getElementById("biasForm").onsubmit = async (e) => {
+            e.preventDefault();
+            const formData = new FormData(e.target);
+            const res = await fetch("/check", { method: "POST", body: formData });
+            const data = await res.json();
+            displayTable(data);
+        }
+
+        async function showAll() {
+            const res = await fetch("/all");
+            const data = await res.json();
+            displayTable(data);
+        }
+
+        function downloadCSV() { window.location.href = "/export/csv"; }
+        function downloadPDF() { window.location.href = "/export/pdf"; }
+
+        function displayTable(data) {
+            let html = `
+                <table>
+                    <tr>
+                        <th>Bias Type</th>
+                        <th>Detection Method</th>
+                        <th>Mitigation Strategy</th>
+                    </tr>
+            `;
+            data.forEach(row => {
+                html += `
+                    <tr>
+                        <td>${row.Bias_Type}</td>
+                        <td>${row.Detection_Method}</td>
+                        <td>${row.Mitigation_Strategy}</td>
+                    </tr>
+                `;
+            });
+            html += "</table>";
+            document.getElementById("results").innerHTML = html;
+        }
+    </script>
+</body>
+</html>"""
+with open("templates/index.html", "w") as f:
+    f.write(html_content)
+
+# Auto-create CSV if missing
+if not os.path.exists("bias_strategies.csv"):
+    csv_content = """Bias_Type,Detection_Method,Mitigation_Strategy
+Gender Bias,Compare prediction rates across genders; fairness metrics like Equal Opportunity,Re-sampling underrepresented gender data; fairness constraints; adversarial debiasing
+Class Imbalance,Confusion matrix per class; imbalance ratio; precision-recall curves,SMOTE (Synthetic Minority Oversampling Technique); class weighting; focal loss
+Racial Bias,Demographic parity; disparate impact test; subgroup error analysis,Reweighting samples; adversarial training; fairness-aware preprocessing
+Age Bias,Error analysis per age group; calibration curves by age,Representation learning; stratified sampling by age groups; fairness post-processing
+... (and the rest of the bias list)
+"""
+    with open("bias_strategies.csv", "w") as f:
+        f.write(csv_content)
+
+# Flask app
+app = Flask(__name__)
+df = pd.read_csv("bias_strategies.csv")
+
+@app.route("/")
+def index():
+    return render_template("index.html", bias_types=df["Bias_Type"].tolist())
+
+@app.route("/check", methods=["POST"])
+def check_bias():
+    user_input = request.form["bias_type"].lower()
+    matches = df[df["Bias_Type"].str.lower().str.contains(user_input, na=False)]
+
+    if matches.empty:
+        results = [{"Bias_Type": "Not found",
+                    "Detection_Method": "N/A",
+                    "Mitigation_Strategy": "Try another keyword"}]
+    else:
+        results = matches.to_dict(orient="records")
+
+    return jsonify(results)
+
+@app.route("/all", methods=["GET"])
+def show_all():
+    return jsonify(df.to_dict(orient="records"))
+
+@app.route("/export/csv", methods=["GET"])
+def export_csv():
+    filename = "bias_strategies_export.csv"
+    df.to_csv(filename, index=False)
+    return send_file(filename, as_attachment=True)
+
+@app.route("/export/pdf", methods=["GET"])
+def export_pdf():
+    from reportlab.platypus import SimpleDocTemplate, Table, TableStyle
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import letter
+
+    filename = "bias_strategies_export.pdf"
+    doc = SimpleDocTemplate(filename, pagesize=letter)
+    data = [df.columns.tolist()] + df.values.tolist()
+    table = Table(data)
+    table.setStyle(TableStyle([
+        ("BACKGROUND", (0,0), (-1,0), colors.blue),
+        ("TEXTCOLOR", (0,0), (-1,0), colors.white),
+        ("ALIGN", (0,0), (-1,-1), "LEFT"),
+        ("GRID", (0,0), (-1,-1), 1, colors.black)
+    ]))
+    doc.build([table])
+    return send_file(filename, as_attachment=True)
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=5000, debug=True)
